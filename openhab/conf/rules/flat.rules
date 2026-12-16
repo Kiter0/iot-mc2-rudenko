@@ -156,14 +156,15 @@ then
 
     if (minState !== null) Power_Min_1h.postUpdate(minState.state as Number)
     if (maxState !== null) Power_Max_1h.postUpdate(maxState.state as Number)
-    if (avgVal !== null)   Power_Avg_1h.postUpdate(avgVal)
+    if (avgVal !== null)   Power_Avg_1h.postUpdate(avgVal as Number)
 
-    val double sigma = if (devVal !== null && devVal.doubleValue > 50.0) devVal.doubleValue else 50.0
+    val double rawDev = if (devVal instanceof Number) (devVal as Number).doubleValue else 0.0
+    val double sigma  = if (rawDev > 50.0) rawDev else 50.0
     Power_Sigma_1h.postUpdate(sigma)
 
-    if (Power_Flat.state instanceof Number && avgVal !== null) {
+    if (Power_Flat.state instanceof Number && avgVal instanceof Number) {
         val p = (Power_Flat.state as Number).doubleValue
-        val mu = avgVal.doubleValue
+        val mu = (avgVal as Number).doubleValue
         val threshold = mu + 3.0 * sigma
 
         // Перевірка статистичної аномалії (P > μ + 3σ) або критичного перевантаження (> 2500 Вт)
