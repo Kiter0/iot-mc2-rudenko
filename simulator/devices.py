@@ -102,6 +102,10 @@ class World:
 
     def power(self):
         with self.lock:
+            t = self.elapsed()
+            # Імітація збійного викиду поза фізичним діапазоном у сценарії overload (для перевірки фільтра)
+            if self.scenario == "overload" and 15 <= t < 20:
+                return 25000.0
             p = 120.0 + random.gauss(0, 8)  # базове навантаження
             for l in self.lights.values():
                 if l["state"] == "ON":
@@ -173,6 +177,10 @@ class Sensor(Device):
         if v != self.last:
             self.last = v
             self.publish()
+
+    def on_ready(self):
+        self.last = self.value()
+        self.publish()  # свіже значення одразу після підключення
 
 
 #  актуатори

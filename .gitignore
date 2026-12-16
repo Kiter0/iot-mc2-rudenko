@@ -7,3 +7,5 @@ mosquitto/config/passwd
 openhab/conf/things/broker.things
 __pycache__/
 *.pyc
+openhab/userdata/
+openhab/addons/

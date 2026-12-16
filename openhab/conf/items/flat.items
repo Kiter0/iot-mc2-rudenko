@@ -1,32 +1,55 @@
 // ===== Сенсори =====
 Switch Motion_Livingroom "Рух: вітальня [%s]" { channel="mqtt:topic:flat_motion_livingroom:value" }
-Switch Motion_Bedroom "Рух: спальня [%s]" { channel="mqtt:topic:flat_motion_bedroom:value" }
-Number Temp_Hall "Температура (коридор) [%.1f °C]" { channel="mqtt:topic:flat_temperature:value" }
-Number Humidity_Hall "Вологість (коридор) [%.0f %%]" { channel="mqtt:topic:flat_humidity:value" }
-Number Lux_Hall "Освітленість [%.0f лк]" { channel="mqtt:topic:flat_lux:value" }
-Number Power_Flat "Потужність мережі [%.0f Вт]" { channel="mqtt:topic:flat_power:value" }
+Switch Motion_Bedroom    "Рух: спальня [%s]"  { channel="mqtt:topic:flat_motion_bedroom:value" }
+
+// Сирі входи від MQTT (проходять через фільтр діапазону перед записом у Temp_Hall та Power_Flat)
+Number Temp_Raw          "Температура (сира) [%.1f °C]" { channel="mqtt:topic:flat_temperature:value" }
+Number Power_Raw         "Потужність (сира) [%.0f Вт]"   { channel="mqtt:topic:flat_power:value" }
+
+// Валідовані показники (пишуться в RRD4j)
+Number Temp_Hall         "Температура (коридор) [%.1f °C]" <temperature>
+Number Humidity_Hall     "Вологість (коридор) [%.0f %%]"   <humidity>    { channel="mqtt:topic:flat_humidity:value" }
+Number Lux_Hall          "Освітленість [%.0f лк]"          <sun>         { channel="mqtt:topic:flat_lux:value" }
+Number Power_Flat        "Потужність мережі [%.0f Вт]"     <energy>
+
+// ===== Агрегати та аналітика за 1 год (МК2) =====
+Number Power_Min_1h        "Мін. потужність (1 год) [%.0f Вт]"   <energy>
+Number Power_Max_1h        "Макс. потужність (1 год) [%.0f Вт]"  <energy>
+Number Power_Avg_1h        "Середня потужність (1 год) [%.0f Вт]" <energy>
+Number Power_Sigma_1h      "Відхилення σ (1 год) [%.1f Вт]"      <line>
+String Data_Quality_Status "Якість телеметрії [%s]"              <shield>
+DateTime Power_Last_Seen   "Останній пакет [%1$tH:%1$tM:%1$tS]"  <time>
 
 // ===== Актуатори =====
-Switch Light_Livingroom_Switch "Світло вітальня" { channel="mqtt:topic:flat_light_livingroom:power" }
-Dimmer Light_Livingroom_Dim "Яскравість вітальня [%d %%]" { channel="mqtt:topic:flat_light_livingroom:brightness" }
-Switch Light_Bedroom_Switch "Світло спальня" { channel="mqtt:topic:flat_light_bedroom:power" }
-Dimmer Light_Bedroom_Dim "Яскравість спальня [%d %%]" { channel="mqtt:topic:flat_light_bedroom:brightness" }
-Switch Heater_Switch "Обігрівач" { channel="mqtt:topic:flat_heater:power" }
-Number Heater_Setpoint "Уставка [%.1f °C]" { channel="mqtt:topic:flat_heater:setpoint" }
-Switch Heater_Heating "Обігрівач гріє [%s]" { channel="mqtt:topic:flat_heater:heating" }
+Switch Light_Livingroom_Switch "Світло: вітальня"          { channel="mqtt:topic:flat_light_livingroom:power" }
+Dimmer Light_Livingroom_Dim    "Яскравість: вітальня [%d %%]" { channel="mqtt:topic:flat_light_livingroom:brightness" }
+Switch Light_Bedroom_Switch    "Світло: спальня"           { channel="mqtt:topic:flat_light_bedroom:power" }
+Dimmer Light_Bedroom_Dim       "Яскравість: спальня [%d %%]"  { channel="mqtt:topic:flat_light_bedroom:brightness" }
+Switch Heater_Switch           "Обігрівач"                 { channel="mqtt:topic:flat_heater:power" }
+Number Heater_Setpoint         "Уставка [%.1f °C]"         { channel="mqtt:topic:flat_heater:setpoint" }
+Switch Heater_Heating          "Обігрівач гріє [%s]"       { channel="mqtt:topic:flat_heater:heating" }
 
 // ===== Віртуальні =====
-Switch Eco_Mode "Режим «Економ»"
-Switch Alarm_Overload "Перевантаження мережі"
-String Alert_Text "Сповіщення [%s]"
+Switch Eco_Mode       "Режим «Економ»"
+Switch Alarm_Overload "Аномалія / перевантаження"
+String Alert_Text     "Сповіщення [%s]"
 
 // ===== Статуси (retain + Last Will) =====
-String Status_motion_livingroom "Рух вітальня: [%s]" { channel="mqtt:topic:flat_motion_livingroom:status" }
-String Status_motion_bedroom "Рух спальня: [%s]" { channel="mqtt:topic:flat_motion_bedroom:status" }
-String Status_temperature "Температура: [%s]" { channel="mqtt:topic:flat_temperature:status" }
-String Status_humidity "Вологість: [%s]" { channel="mqtt:topic:flat_humidity:status" }
-String Status_lux "Освітленість: [%s]" { channel="mqtt:topic:flat_lux:status" }
-String Status_power "Лічильник: [%s]" { channel="mqtt:topic:flat_power:status" }
-String Status_light_livingroom "Світло вітальня: [%s]" { channel="mqtt:topic:flat_light_livingroom:status" }
-String Status_light_bedroom "Світло спальня: [%s]" { channel="mqtt:topic:flat_light_bedroom:status" }
-String Status_heater "Обігрівач: [%s]" { channel="mqtt:topic:flat_heater:status" }
+String Status_motion_livingroom "Рух: вітальня [%s]"      { channel="mqtt:topic:flat_motion_livingroom:status" }
+String Status_motion_bedroom    "Рух: спальня [%s]"       { channel="mqtt:topic:flat_motion_bedroom:status" }
+String Status_temperature       "Температура [%s]"        { channel="mqtt:topic:flat_temperature:status" }
+String Status_humidity          "Вологість [%s]"          { channel="mqtt:topic:flat_humidity:status" }
+String Status_lux               "Освітленість [%s]"       { channel="mqtt:topic:flat_lux:status" }
+String Status_power             "Лічильник [%s]"          { channel="mqtt:topic:flat_power:status" }
+String Status_light_livingroom  "Світло: вітальня [%s]"   { channel="mqtt:topic:flat_light_livingroom:status" }
+String Status_light_bedroom     "Світло: спальня [%s]"    { channel="mqtt:topic:flat_light_bedroom:status" }
+String Status_heater            "Обігрівач [%s]"          { channel="mqtt:topic:flat_heater:status" }
+
+// ===== Мобільний об'єкт та геозона (МК2) =====
+Location Phone_Location        "Позиція смартфона [%2$s, %3$s]" <movecontrol> { channel="mqtt:topic:flat_phone_tracker:location" }
+Location Home_Location         "Квартира (центр геозони)"       <house>
+Number   Phone_Distance_Home   "Відстань до квартири [%.0f м]"  <line>
+Number   Phone_Speed           "Швидкість руху [%.1f км/год]"   <speed>       { channel="mqtt:topic:flat_phone_tracker:speed" }
+Number   Phone_Battery         "Заряд смартфона [%.0f %%]"      <battery>     { channel="mqtt:topic:flat_phone_tracker:battery" }
+String   Geofence_State        "Статус геозони [%s]"            <presence>
+String   Status_phone_tracker  "GPS-трекер [%s]"                <network>     { channel="mqtt:topic:flat_phone_tracker:status" }

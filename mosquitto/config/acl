@@ -51,3 +51,8 @@ user heater
 topic read flat/hall/heater/set
 topic write flat/hall/heater/state
 topic write flat/hall/heater/status
+
+# --- мобільний об'єкт (GPS-трекер смартфона) ---
+user phone_tracker
+topic write flat/mobile/phone/telemetry
+topic write flat/mobile/phone/status

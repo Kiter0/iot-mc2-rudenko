@@ -1,7 +1,11 @@
 Strategies {
     everyMinute : "0 * * * * ?"
+    everyHour   : "0 0 * * * ?"
     default = everyChange
 }
+
 Items {
-    Power_Flat, Temp_Hall : strategy = everyChange, everyMinute, restoreOnStartup
+    Power_Flat, Temp_Hall, Humidity_Hall, Lux_Hall : strategy = everyChange, everyMinute, restoreOnStartup
+    Power_Avg_1h, Power_Min_1h, Power_Max_1h       : strategy = everyChange, everyMinute, restoreOnStartup
+    Eco_Mode, Alarm_Overload                       : strategy = everyChange, restoreOnStartup
 }

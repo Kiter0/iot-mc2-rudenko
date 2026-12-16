@@ -31,7 +31,7 @@ services:
   simulator:
     build: ./simulator
     depends_on: [mosquitto]
-    restart: "no"
+    restart: unless-stopped
     env_file: .env
     environment:
       MQTT_HOST: mosquitto
@@ -39,7 +39,21 @@ services:
       MQTT_CA: /certs/ca.crt
     volumes:
       - ./certs/ca.crt:/certs/ca.crt:ro
-    command: ["--scenario", "${SCENARIO:-normal}"]
+    command: ["devices.py", "--scenario", "${SCENARIO:-normal}", "--return-after", "${RETURN_AFTER:-90}"]
+
+  gps-tracker:
+    build: ./simulator
+    container_name: flat-iot-gps
+    depends_on: [mosquitto]
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_PORT: "8883"
+      MQTT_CA: /certs/ca.crt
+    volumes:
+      - ./certs/ca.crt:/certs/ca.crt:ro
+    command: ["gps_tracker.py"]
 
 volumes:
   mosquitto_data:

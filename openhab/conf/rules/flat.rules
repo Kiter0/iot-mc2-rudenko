@@ -1,8 +1,8 @@
 // ===== Налаштування =====
 // Зараз ДЕМО-значення. Для "бойового" режиму: NO_MOTION_SEC = 300, EMPTY_HOME_SEC = 1800, OVERLOAD_SEC = 60
-val int NO_MOTION_SEC  = 30    // без руху -> вимкнути світло (за ТЗ 5 хв)
-val int EMPTY_HOME_SEC = 30    // нікого вдома -> режим Економ (за ТЗ 30 хв)
-val int OVERLOAD_SEC   = 30    // перевантаження -> тривога (за ТЗ 1 хв)
+val int NO_MOTION_SEC  = 15    // без руху -> вимкнути світло (за ТЗ 5 хв)
+val int EMPTY_HOME_SEC = 10    // нікого вдома -> режим Економ (за ТЗ 30 хв)
+val int OVERLOAD_SEC   = 15    // перевантаження -> тривога (за ТЗ 1 хв)
 val int OVERLOAD_W     = 2500
 val int LUX_LIMIT      = 50
 val int LIGHT_LEVEL    = 70
@@ -13,6 +13,52 @@ var Timer tOffLiving = null
 var Timer tOffBedroom = null
 var Timer tEmpty = null
 var Timer tOverload = null
+
+// ===== Правило 0: Фільтрація некоректних значень (діапазон та пропуски) =====
+rule "R0a: фільтрація температури"
+when
+    Item Temp_Raw received update
+then
+    if (Temp_Raw.state instanceof Number) {
+        val t = (Temp_Raw.state as Number).doubleValue
+        if (t >= -10.0 && t <= 60.0) {
+            Temp_Hall.postUpdate(t)
+        } else {
+            logWarn("flat", "R0a: відкинуто некоректну температуру: {} °C", t)
+            Data_Quality_Status.postUpdate("Відкинуто викид T=" + t + " °C")
+        }
+    }
+end
+
+rule "R0b: фільтрація потужності та контроль пропусків"
+when
+    Item Power_Raw received update
+then
+    if (Power_Raw.state instanceof Number) {
+        val p = (Power_Raw.state as Number).doubleValue
+        if (p >= 0.0 && p <= 15000.0) {
+            Power_Flat.postUpdate(p)
+            Power_Last_Seen.postUpdate(new DateTimeType())
+            Data_Quality_Status.postUpdate("OK (дані в межах норми)")
+        } else {
+            logWarn("flat", "R0b: відкинуто некоректну потужність: {} Вт", p)
+            Data_Quality_Status.postUpdate("Відкинуто викид P=" + String::format("%.0f", p) + " Вт")
+        }
+    }
+end
+
+rule "R0c: контроль пропусків даних лічильника"
+when
+    Time cron "0/15 * * * * ?"
+then
+    if (Power_Last_Seen.state instanceof DateTimeType) {
+        val lastZdt = (Power_Last_Seen.state as DateTimeType).zonedDateTime
+        if (lastZdt.isBefore(now.minusSeconds(20))) {
+            Data_Quality_Status.postUpdate("УВАГА: пропуск пакетів > 20 с")
+            logWarn("flat", "R0c: зафіксовано пропуск телеметрії потужності")
+        }
+    }
+end
 
 // ===== Правило 1a: рух + освітленість < 50 лк -> світло 70 % =====
 rule "R1a: рух і темно -> світло 70%"
@@ -64,12 +110,12 @@ then
     }
 end
 
-// ===== Правило 2: нікого вдома 30 хв -> «Економ» 17 °C; рух -> 21 °C =====
+// ===== Правило 2: нікого вдома -> «Економ» 17 °C; рух -> 21 °C =====
 rule "R2: режим Економ"
 when
     Item Motion_Livingroom changed or
     Item Motion_Bedroom changed or
-    Time cron "0/10 * * * * ?" or
+    Time cron "0/5 * * * * ?" or
     System started
 then
     val anyone = (Motion_Livingroom.state == ON) || (Motion_Bedroom.state == ON)
@@ -80,7 +126,13 @@ then
             Heater_Setpoint.sendCommand(COMFORT_SETPOINT)
             logInfo("flat", "R2: з'явився рух, уставка {} °C", COMFORT_SETPOINT)
         }
-    } else if (tEmpty === null && Eco_Mode.state != ON) {
+    } else if (Eco_Mode.state == ON) {
+        // режим вже увімкнений: тримаємо уставку Економ
+        if (!(Heater_Setpoint.state instanceof Number) || (Heater_Setpoint.state as Number).doubleValue != ECO_SETPOINT) {
+            Heater_Setpoint.sendCommand(ECO_SETPOINT)
+            logInfo("flat", "R2: Економ активний, уставка {} °C", ECO_SETPOINT)
+        }
+    } else if (tEmpty === null) {
         logInfo("flat", "R2: нікого вдома, таймер Економ на {} с", EMPTY_HOME_SEC)
         tEmpty = createTimer(now.plusSeconds(EMPTY_HOME_SEC), [ |
             Eco_Mode.sendCommand(ON)
@@ -91,27 +143,48 @@ then
     }
 end
 
-// ===== Правило 3: потужність > 2500 Вт понад 1 хв -> сповіщення + вимкнути обігрівач =====
-rule "R3: перевантаження мережі"
+// ===== Правило 3: Агрегати за 1 год + виявлення аномалій методом μ + 3σ =====
+rule "R3: статистика за годину та аномалія 3-сигма"
 when
-    Item Power_Flat changed
+    Item Power_Flat changed or
+    Time cron "0 * * * * ?"
 then
-    val p = if (Power_Flat.state instanceof Number) (Power_Flat.state as Number).doubleValue else 0.0
-    if (p > OVERLOAD_W) {
-        if (tOverload === null) {
-            tOverload = createTimer(now.plusSeconds(OVERLOAD_SEC), [ |
-                tOverload = null
-                if (Power_Flat.state instanceof Number && (Power_Flat.state as Number).doubleValue > OVERLOAD_W) {
-                    Alarm_Overload.sendCommand(ON)
-                    Alert_Text.postUpdate("Перевантаження! Обігрівач вимкнено о " + now.toString().substring(11, 19))
-                    Heater_Switch.sendCommand(OFF)
-                    logWarn("flat", "R3: перевантаження > {} Вт, обігрівач вимкнено", OVERLOAD_W)
-                }
-            ])
+    val minState = Power_Flat.minimumSince(now.minusHours(1), "rrd4j")
+    val maxState = Power_Flat.maximumSince(now.minusHours(1), "rrd4j")
+    val avgVal   = Power_Flat.averageSince(now.minusHours(1), "rrd4j")
+    val devVal   = Power_Flat.deviationSince(now.minusHours(1), "rrd4j")
+
+    if (minState !== null) Power_Min_1h.postUpdate(minState.state as Number)
+    if (maxState !== null) Power_Max_1h.postUpdate(maxState.state as Number)
+    if (avgVal !== null)   Power_Avg_1h.postUpdate(avgVal)
+
+    val double sigma = if (devVal !== null && devVal.doubleValue > 50.0) devVal.doubleValue else 50.0
+    Power_Sigma_1h.postUpdate(sigma)
+
+    if (Power_Flat.state instanceof Number && avgVal !== null) {
+        val p = (Power_Flat.state as Number).doubleValue
+        val mu = avgVal.doubleValue
+        val threshold = mu + 3.0 * sigma
+
+        // Перевірка статистичної аномалії (P > μ + 3σ) або критичного перевантаження (> 2500 Вт)
+        if (p > threshold || p > OVERLOAD_W) {
+            if (tOverload === null) {
+                tOverload = createTimer(now.plusSeconds(OVERLOAD_SEC), [ |
+                    tOverload = null
+                    val currP = if (Power_Flat.state instanceof Number) (Power_Flat.state as Number).doubleValue else 0.0
+                    if (currP > threshold || currP > OVERLOAD_W) {
+                        Alarm_Overload.sendCommand(ON)
+                        val msg = String::format("Аномалія 3σ! P=%.0f Вт (μ=%.0f, поріг=%.0f Вт)", currP, mu, threshold)
+                        Alert_Text.postUpdate(msg)
+                        Heater_Switch.sendCommand(OFF)
+                        logWarn("flat", "R3: {}", msg)
+                    }
+                ])
+            }
+        } else if (tOverload !== null) {
+            tOverload.cancel()
+            tOverload = null
         }
-    } else if (tOverload !== null) {
-        tOverload.cancel()
-        tOverload = null
     }
 end
 
@@ -119,5 +192,48 @@ rule "R3b: скидання тривоги"
 when
     Item Alarm_Overload changed to OFF
 then
-    Alert_Text.postUpdate("Все гаразд")
+    Alert_Text.postUpdate("Все гаразд (норма)")
+end
+
+// ===== Правило 4: Геозона смартфона мешканця (радіус 300 м) =====
+rule "R4: геозона смартфона (пішов -> Економ, наближається -> 21 C)"
+when
+    System started or
+    Item Phone_Location changed
+then
+    // Координати квартири (центр геозони)
+    val homePoint = new PointType("50.4501,30.5234")
+    if (Home_Location.state != homePoint) {
+        Home_Location.postUpdate(homePoint)
+    }
+
+    if (Phone_Location.state instanceof PointType) {
+        val phonePoint = Phone_Location.state as PointType
+        val double distMeters = phonePoint.distanceFrom(homePoint).doubleValue
+        Phone_Distance_Home.postUpdate(distMeters)
+
+        val double GEOFENCE_RADIUS_M = 300.0
+
+        if (distMeters > GEOFENCE_RADIUS_M) {
+            // Вихід із геозони -> мешканець пішов -> режим «Економ»
+            if (Geofence_State.state != "Поза зоною (пішов)") {
+                Geofence_State.postUpdate("Поза зоною (пішов)")
+                Eco_Mode.sendCommand(ON)
+                Heater_Setpoint.sendCommand(ECO_SETPOINT)
+                Light_Livingroom_Switch.sendCommand(OFF)
+                Light_Bedroom_Switch.sendCommand(OFF)
+                Alert_Text.postUpdate(String::format("Мешканець пішов (%.0f м) -> увімкнено «Економ» (17 °C)", distMeters))
+                logInfo("flat", "R4: вихід із геозони ({} м) -> режим Економ", distMeters)
+            }
+        } else {
+            // Вхід у геозону -> мешканець наближається -> 21 °C
+            if (Geofence_State.state != "У зоні (наближається / вдома)") {
+                Geofence_State.postUpdate("У зоні (наближається / вдома)")
+                Eco_Mode.sendCommand(OFF)
+                Heater_Setpoint.sendCommand(COMFORT_SETPOINT)
+                Alert_Text.postUpdate(String::format("Мешканець наближається (%.0f м) -> прогрів до 21 °C", distMeters))
+                logInfo("flat", "R4: вхід у геозону ({} м) -> комфорт 21 °C", distMeters)
+            }
+        }
+    }
 end

@@ -35,4 +35,23 @@ sitemap flat label="Енергоощадна квартира" {
         Text item=Status_light_bedroom valuecolor=[offline="red",online="green"]
         Text item=Status_heater valuecolor=[offline="red",online="green"]
     }
+    Frame label="Аналітика за останню годину (МК2)" {
+        Text item=Power_Min_1h
+        Text item=Power_Avg_1h
+        Text item=Power_Max_1h
+        Text item=Power_Sigma_1h
+        Text item=Data_Quality_Status valuecolor=[Data_Quality_Status=="OK (дані в межах норми)"="green", "red"]
+    }
+    Frame label="Графіки потужності: сирі дані та агрегат (1 год)" {
+        Chart item=Power_Flat period=h refresh=15000 service="rrd4j" label="Сирі дані потужності"
+        Chart item=Power_Avg_1h period=h refresh=15000 service="rrd4j" label="Агреговане середнє (1 год)"
+    }
+    Frame label="Мобільний об'єкт і геозона (Смартфон мешканця)" {
+        Text item=Geofence_State valuecolor=[Geofence_State=="У зоні (наближається / вдома)"="green", "orange"]
+        Text item=Phone_Distance_Home
+        Text item=Phone_Speed
+        Text item=Phone_Battery
+        Text item=Status_phone_tracker valuecolor=[offline="red", online="green"]
+        Mapview item=Phone_Location height=8
+    }
 }

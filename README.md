@@ -1,163 +1,143 @@
-# Енергоощадна розумна квартира (Модульний контроль 1, варіант 1)
-Руденко Олексій,Ік-42
+# Модульний контроль 2: Продуктовий прототип «EcoFlat» (Варіант 1)
 
-## 1. Опис системи
-Квартира з двох кімнат (вітальня, спальня) і коридору. Система вимикає зайве світло,
-знижує обігрів, коли нікого немає, і стежить за перевантаженням мережі.
-Стек: Python-симулятори (`paho-mqtt`) → Mosquitto (TLS 8883, автентифікація, ACL) → openHAB (Things/Items/Rules, Sitemap, rrd4j).
+---
 
-## 2. Архітектура (чотири рівні)
+## 1. Опис проєкту та архітектура системи
+
+**EcoFlat** — продуктовий прототип розумної енергоощадної квартири (Варіант 1), реалізований на базі **openHAB 4.3**, **Eclipse Mosquitto 2.0 (TLS 8883)**, бази часових рядів **RRD4j**, хмарного шлюзу **openHAB Cloud (`myopenhab.org`)** та двох Python-симуляторів (`devices.py` і `gps_tracker.py`).
+
+### Архітектурна діаграма (Mermaid)
+
 ```mermaid
 flowchart LR
-  subgraph L1["Рівень сприйняття (simulator/devices.py)"]
-    S["Сенсори: 2×рух, температура, вологість, освітленість, потужність"]
-    A["Актуатори: 2×світло (диммер), обігрівач"]
-  end
-  subgraph L2["Мережевий рівень"]
-    B[("Mosquitto\nTLS 8883 + ACL")]
-  end
-  subgraph L3["Рівень обробки (fog)"]
-    O["openHAB\nThings / Items / Rules"]
-    P[("rrd4j\nісторія")]
-  end
-  subgraph L4["Рівень застосувань"]
-    U["Sitemap (Basic UI)\nсенсори, керування, тривога, графік"]
-  end
-  S -- "telemetry" --> B
-  B -- "set" --> A
-  A -- "state, status" --> B
-  B <-- "MQTT binding" --> O
-  O --> P
-  O --> U
+    subgraph Simulators["Python-симулятори (Docker)"]
+        SIM1["devices.py<br/>(9 пристроїв квартири)"]
+        SIM2["gps_tracker.py<br/>(Смартфон мешканця)"]
+    end
+
+    subgraph Broker["Eclipse Mosquitto 2.0 (TLS :8883)"]
+        MQTT["MQTT Broker<br/>(TLS + ACL + Last Will)"]
+    end
+
+    subgraph Core["openHAB 4.3 + RRD4j Persistence"]
+        RULES["Rules Engine<br/>(Фільтр викидів, 3σ, Геозона 300 м)"]
+        RRD["RRD4j Database<br/>(Мін / Середня / Макс 1 год)"]
+        UI["Basic UI<br/>(Веб-дашборд та карта)"]
+    end
+
+    subgraph Cloud["Віддалений доступ"]
+        MYOH["myopenhab.org<br/>(openHAB Cloud)"]
+        APP["Мобільний застосунок<br/>(4G / Мобільний інтернет)"]
+    end
+
+    SIM1 -->|"Телеметрія + LWT"| MQTT
+    SIM2 -->|"GPS-координати + LWT"| MQTT
+    MQTT <-->|"MQTT Binding"| RULES
+    RULES <-->|"everyChange / everyMinute"| RRD
+    RULES --> UI
+    UI <-->|"Хмарний тунель"| MYOH
+    MYOH <-->|"HTTPS / 4G"| APP
 ```
 
-### Де обробляються дані (edge / fog / хмара)
-| Рівень | Що тут виконується |
-|---|---|
-| **Edge** | Сам пристрій: термостат обігрівача з гістерезисом ±0,3 °C, Last Will, формування JSON. Працює, навіть якщо openHAB недоступний. |
-| **Fog** | Локальний сервер у квартирі: Mosquitto + openHAB — усі правила автоматизації, графіки, сповіщення. |
-| **Хмара** | Не використовується свідомо: дані про присутність людей приватні, правилам потрібна мала затримка, система має працювати без інтернету. |
+### Ключові можливості системи
+1. **Локальний захищений обмін даними (MQTT TLS + ACL):** усі 9 віртуальних пристроїв квартири та GPS-трекер смартфона мешканця працюють із брокером Mosquitto по шифрованому каналу (`port 8883`) з індивідуальними обліковими записами й розмежуванням прав доступу.
+2. **Збереження історії та агрегація за 1 годину (RRD4j):**
+   * Проміжні «сирі» канали (`Power_Raw`, `Temp_Raw` тощо) проходять валідацію фізичних меж (відсіювання збійних викидів на кшталт `25000 Вт` чи `-99 °C`) перед записом у чисті метрики.
+   * Щоразу при оновленні потужності розраховуються **мінімальне, середнє та максимальне значення за останню годину** (`minimumSince`, `averageSince`, `maximumSince`).
+   * У Basic UI будуються два окремі графіки за годину: сирі дані потужності та агреговане середнє.
+3. **Статистичне виявлення аномалій ($\mu + 3\sigma$):**
+   * Використано метод **ковзного середнього та правила трьох сигм** на вікні останньої години (`averageSince` та `deviationSince` у RRD4j) із нижнім порогом чутливості $\sigma_{\min} = 50\text{ Вт}$.
+   * Метод адаптується до поточного режиму роботи квартири (фонове навантаження ~120 Вт або робота обігрівача ~1620 Вт): якщо поточна потужність перевищує $\mu + 3\sigma$ (або аварійний ліміт 2500 Вт), система активує тривогу `Alarm_Overload`, формує сповіщення з розрахованим порогом і автоматично вимикає обігрівач.
+4. **Віддалений мобільний доступ (`myopenhab.org`):**
+   * Через **openHAB Cloud Connector** дашборд «Енергоощадна квартира» доступний у мобільному застосунку openHAB через мобільний інтернет (4G) без прокидання портів роутера.
+5. **Мобільний об'єкт (GPS-трекер) та геозона 300 м:**
+   * Симулятор `gps_tracker.py` публікує координати смартфона мешканця (`flat/mobile/phone/telemetry`), відображає позицію на карті та підтримує контроль зв'язку через **MQTT Last Will and Testament** (`online` / `offline`).
+   * При виході мешканця за межі радіуса **300 м** від квартири автоматично вмикається **режим «Економ»** (уставка опалення знижується до 17 °C, світло вимикається); при поверненні в зону **< 300 м** відновлюється комфортний режим (21 °C).
 
-## 3. Пристрої
-| Пристрій | Тип | MQTT-користувач | Топіки (`flat/<zone>/<device>/…`) |
-|---|---|---|---|
-| Рух, вітальня | сенсор | `motion_livingroom` | `livingroom/motion` |
-| Рух, спальня | сенсор | `motion_bedroom` | `bedroom/motion` |
-| Температура (°C) | сенсор | `temperature` | `hall/temperature` |
-| Вологість (%) | сенсор | `humidity` | `hall/humidity` |
-| Освітленість (лк) | сенсор | `lux` | `hall/lux` |
-| Лічильник потужності (Вт) | сенсор | `power` | `main/power` |
-| Світло вітальня 0–100 % | актуатор | `light_livingroom` | `livingroom/light` |
-| Світло спальня 0–100 % | актуатор | `light_bedroom` | `bedroom/light` |
-| Обігрівач ON/OFF + уставка | актуатор | `heater` | `hall/heater` |
+---
 
-## 4. MQTT: топіки та формат
-| Топік | Напрям | Приклад payload | QoS | retain |
-|---|---|---|---|---|
-| `flat/<zone>/<device>/telemetry` | сенсор → брокер | `{"value": 23.4, "unit": "C", "ts": 1761300000}` | 0 | ні |
-| `flat/<zone>/<device>/set` | openHAB → актуатор | світло: `{"state":"ON"}` / `{"brightness":70}`; обігрівач: `{"state":"OFF"}` / `{"setpoint":17}` | 1 | ні |
-| `flat/<zone>/<device>/state` | актуатор → брокер | `{"state":"ON","brightness":70,"ts":…}` | 1 | **так** |
-| `flat/<zone>/<device>/status` | пристрій → брокер | `online` / `offline` (Last Will) | 1 | **так** |
+## 2. Основні MQTT-топіки системи
 
-**Обґрунтування QoS.**
-- *Телеметрія — QoS 0:* заміри надходять кожні 5 с, втрата одного нічого не ламає, наступний прийде за мить; QoS 1/2 лише додали б трафік і затримку.
-- *Команди — QoS 1:* команда «вимкнути обігрівач» не повинна загубитись; допустимий дубль, бо команди ідемпотентні. QoS 2 надлишковий.
-- *state/status — QoS 1 + retain:* новий підписник (перезапущений openHAB) одразу бачить поточний стан і доступність пристрою.
+| Пристрій / Компонент | MQTT-топік | Напрямок | Призначення |
+| :--- | :--- | :---: | :--- |
+| Датчики кімнат (T, H, Lux, Motion) | `flat/sensors/<room>/<metric>` | Simulator $\rightarrow$ Broker | Телеметрія температури, вологості, освітленості та руху |
+| Лічильник потужності | `flat/sensors/power/watts` | Simulator $\rightarrow$ Broker | Поточна споживана потужність мережі (Вт) |
+| Світло та обігрівач | `flat/actuators/<device>/cmd` / `state` | Broker $\leftrightarrow$ Simulator | Команди вмикання/вимикання та підтвердження стану |
+| GPS-трекер смартфона | `flat/mobile/phone/telemetry` | GPS $\rightarrow$ Broker | JSON з координатами (`lat`, `lon`), швидкістю та зарядом |
+| Статус зв'язку (Last Will) | `flat/devices/<id>/status` | Broker (LWT) | Контроль присутності (`online` / `offline` при обриві зв'язку) |
 
-**Last Will:** кожен пристрій при підключенні задає Will `offline` (retain) на свій `status` і одразу публікує `online` (retain). При аварійному завершенні процесу брокер сам розсилає `offline`; openHAB бачить це через `availabilityTopic` (Thing → OFFLINE) та item `Status_*`.
+---
 
-## 5. Правила автоматизації (`openhab/conf/rules/flat.rules`)
-| № | Умова | Дія |
-|---|---|---|
-| 1 | Рух і освітленість < 50 лк | Світло 70 % у кімнаті з рухом |
-| 1 | Немає руху (таймер на кімнату) | Світло вимкнути |
-| 2 | Нікого вдома | Режим «Економ», уставка 17 °C |
-| 2 | З'явився рух | Режим «Економ» вимк., уставка 21 °C |
-| 3 | Потужність > 2500 Вт протягом таймера | Сповіщення в UI (`Alarm_Overload`, `Alert_Text`) + вимкнення обігрівача |
+## 3. Структура репозиторію та навігація
 
-Тривога перевантаження «залипає» до скидання користувачем (кнопка OK у Sitemap).
+* **[`PRODUCT.md`](PRODUCT.md)** — продуктова концепція «EcoFlat», Business Model Canvas (9 блоків), вартість комплекту обладнання та модель доходу, 5 тест-кейсів і матриця ризиків.
+* **[`AI_USAGE.md`](AI_USAGE.md)** — декларація використання інструментів штучного інтелекту та опис власного інженерного внеску.
 
-**Прискорення для демонстрації.** За завданням інтервали 5 хв / 30 хв / 1 хв. На початку `flat.rules` вони задані трьома константами,
-зараз стоять демо-значення по **30 с**:
-`NO_MOTION_SEC = 30`, `EMPTY_HOME_SEC = 30`, `OVERLOAD_SEC = 30`.
-Бойові значення: `300`, `1800`, `60`. Після зміни файлу виконайте `docker compose restart openhab`.
-
-## 6. Запуск
-Потрібні Docker (Compose v2) та openssl. На Windows команди виконуйте в **Git Bash** або **WSL**.
-```bash
-./scripts/init.sh        # 1) .env з випадковими паролями, сертифікати, passwd брокера, broker.things
-docker compose up -d     # 2) брокер + openHAB + симулятор
-```
-Перший старт openHAB ~2–4 хв. UI: <http://localhost:8080/basicui/app?sitemap=flat>
-(при першому вході openHAB просить створити адміністратора — це лише для веб-інтерфейсу).
-Після змін у `openhab/conf/` на Windows виконайте `docker compose restart openhab`.
-
-### Сценарії симулятора (кожен спрацьовує одне правило)
-```bash
-SCENARIO=lights   docker compose up -d --force-recreate simulator   # правило 1: темно + рух у вітальні
-SCENARIO=overload docker compose up -d --force-recreate simulator   # правило 3: +1400 Вт до обігрівача > 2500 Вт
-SCENARIO=eco      docker compose up -d --force-recreate simulator   # правило 2: нікого вдома, через 90 с хтось повертається
-SCENARIO=normal   docker compose up -d --force-recreate simulator   # звичайний день
-docker compose logs -f simulator
-```
-Лог правил openHAB:
-```bash
-export MSYS_NO_PATHCONV=1
-docker compose exec openhab tail -f /openhab/userdata/logs/openhab.log | grep --line-buffered flat
-```
-Аварійне завершення симулятора (спрацює Last Will, статуси стануть `offline`):
-```bash
-docker compose kill -s KILL simulator
+```text
+iot-mc2-rudenko/
+├── certs/                            # Локальні TLS-сертифікати (у .gitignore)
+├── mosquitto/
+│   └── config/
+│       ├── acl                       # Правила доступу до MQTT-топіків
+│       ├── mosquitto.conf            # Конфігурація TLS (порт 8883) та автентифікації
+│       └── passwd.example            # Шаблон облікових записів MQTT
+├── openhab/
+│   └── conf/
+│       ├── items/flat.items          # Модель даних (датчики, актуатори, агрегати, GPS-трекер)
+│       ├── persistence/rrd4j.persist   # Стратегії збереження часових рядів (everyChange, everyMinute)
+│       ├── rules/flat.rules          # Правила фільтрації, агрегації, 3-sigma, клімату та геозони
+│       ├── sitemaps/flat.sitemap     # Інтерфейс Basic UI та мобільного клієнта
+│       └── things/broker.things.example # Шаблон підключення MQTT-брокера та 10 пристроїв
+├── simulator/
+│   ├── Dockerfile                    # Образ Python 3.12 + paho-mqtt для симуляторів
+│   ├── devices.py                    # Симулятор 9 пристроїв квартири (normal, lights, eco, overload)
+│   └── gps_tracker.py                # Симулятор GPS-трекера смартфона з Last Will
+├── .env.example                      # Шаблон змінних середовища
+├── .gitignore                        # Виключення секретів (.env, passwd, uuid, secret, certs)
+├── AI_USAGE.md                       # Декларація використання ШІ
+├── PRODUCT.md                        # Продуктова документація, BMC, економіка, тести та ризики
+├── README.md                         # Опис архітектури та інструкція запуску
+└── docker-compose.yml                # Оркестрація Mosquitto, openHAB, simulator та gps-tracker
 ```
 
-## 7. Безпека
-- `allow_anonymous false`; **11 окремих користувачів**: 9 пристроїв, `openhab`, `admin`.
-- **ACL** (`mosquitto/config/acl`): сенсор пише лише свої `telemetry`/`status`; актуатор читає лише свій `set` і пише свої `state`/`status`; openHAB читає телеметрію/стани й пише тільки `…/set`.
-- **TLS 8883** з власним CA (`certs/generate.sh`). Порт 1883 не відкривається (в `mosquitto.conf` єдиний listener — 8883).
-- **Секрети:** паролі лише в `.env` (у git — `.env.example`), ключі та сертифікати в `.gitignore`; `passwd` і `broker.things` генеруються `scripts/init.sh`.
-- openHAB довіряє сертифікату брокера через certificate pinning (власний CA не входить до truststore JVM).
-- Обмеження: `max_connections 50`, `message_size_limit 4096`. Рівень `debug` у логах увімкнено лише для демонстрації відмов ACL.
+---
 
-### Перевірка відмов
-```bash
-export MSYS_NO_PATHCONV=1
-set -a; . ./.env; set +a
-docker compose exec mosquitto mosquitto_pub -h localhost -p 8883 --cafile /mosquitto/certs/ca.crt -t flat/x -m 1                 # без пароля
-docker compose exec mosquitto mosquitto_pub -h localhost -p 8883 -u lux -P "$MQTT_PASS_LUX" -t flat/x -m 1                      # без TLS
-docker compose exec mosquitto mosquitto_pub -h localhost -p 1883 -u lux -P "$MQTT_PASS_LUX" -t flat/x -m 1                      # порт 1883
-docker compose exec mosquitto mosquitto_pub -h localhost -p 8883 --cafile /mosquitto/certs/ca.crt -V mqttv5 -q 1 -u lux -P "$MQTT_PASS_LUX" -t flat/hall/heater/set -m '{"state":"ON"}'   # чужий топік
-docker compose logs --tail 100 mosquitto | grep -iE "not authorised|Denied|TLS"
-```
+## 4. Інструкція із запуску та перевірки
 
-### Модель загроз STRIDE
-| # | Категорія | Загроза | Протидія |
-|---|---|---|---|
-| 1 | **S**poofing | Підроблений сенсор публікує фальшиві заміри або видає себе за актуатор | Окремий логін/пароль на пристрій, TLS із перевіркою сертифіката, ACL обмежує, що саме може писати цей логін |
-| 2 | **T**ampering | Зміна команд/даних у мережі (наприклад, фальшива потужність, щоб вимкнути обігрівач) | TLS 8883 (шифрування й цілісність); писати в `…/set` може лише `openhab` |
-| 3 | **R**epudiation | Неможливо довести, хто надіслав команду | Унікальний користувач на кожного клієнта, `connection_messages` у логах брокера, логи правил openHAB (`logInfo`). Обмеження: окремого захищеного аудиту немає |
-| 4 | **I**nformation disclosure | Перехоплення трафіку (присутність людей — чутливі дані); витік паролів із репозиторію | TLS; `.env` та ключі поза git; `.env.example` без секретів |
-| 5 | **D**enial of service | Флуд брокера підключеннями або великими повідомленнями | `max_connections`, `message_size_limit`; Last Will + статус показують зникнення пристрою; `restart: unless-stopped` |
-| 6 | **E**levation of privilege | Скомпрометований сенсор намагається керувати обігрівачем/світлом | ACL за найменшими привілеями: сенсор не має права писати в чужі топіки (перевіряється в розділі 6 відео) |
+### 4.1. Підготовка конфігурації та запуск стек-контейнерів
+1. Скопіюйте шаблони конфігураційних файлів і вкажіть локальні паролі:
+   ```powershell
+   copy .env.example .env
+   copy openhab\conf\things\broker.things.example openhab\conf\things\broker.things
+   ```
+2. Запустіть усі сервіси однією командою:
+   ```powershell
+   docker compose up -d --build
+   ```
+3. Відкрийте у браузері:
+   * Панель адміністрування: `http://localhost:8080` (у розділі **Settings → Things** усі 11 об'єктів мають статус `ONLINE`).
+   * Веб-дашборд користувача: `http://localhost:8080/basicui/app?sitemap=flat`.
 
-## 8. Чому MQTT, а не CoAP, HTTP, Zigbee чи LoRaWAN
-Для квартири з невеликою кількістю пристроїв, що публікують дані часто, а команди отримують від центрального контролера, найзручніша модель publish/subscribe: брокер розв'язує пристрої між собою, а retain і Last Will безкоштовно дають «поточний стан» та «пристрій зник». HTTP вимагав би опитування або вебхуків і важчий для постійно увімкнених пристроїв; CoAP (UDP) зручний для обмежених пристроїв, але має слабшу підтримку в openHAB і не має готових retain/LWT-механізмів; Zigbee — це радіорівень, що потребує окремих пристроїв і координатора, тоді як тут усе програмне (із Zigbee-шлюзом MQTT поєднується просто); LoRaWAN розрахований на дальність і мізерні обсяги даних, а не на секундні заміри й швидке керування в межах квартири.
+### 4.2. Тестування сценаріїв
+* **Перевірка детекції аномалії ($\mu + 3\sigma$) та фільтрації викидів:**
+  ```powershell
+  docker compose run --rm simulator devices.py --scenario overload
+  ```
+  *Очікуваний результат:* викид `25000 Вт` відфільтровується, а при тривалому навантаженні понад $\mu + 3\sigma$ вмикається тривога `Alarm_Overload` та вимикається обігрівач.
+* **Перевірка геозони 300 м та аварійного обриву зв'язку (Last Will):**
+  * Контейнер `flat-iot-gps` автоматично моделює вихід смартфона за межі 300 м (активація режиму «Економ», 17 °C) та повернення додому (21 °C).
+  * Для перевірки Last Will зупиніть трекер:
+    ```powershell
+    docker compose stop gps-tracker
+    ```
+    У Basic UI та мобільному застосунку статус трекера перейде у червоний `offline`.
 
-## 9. Скріншоти
-| Файл | Що показує |
-|---|---|
-| ![Sitemap](docs/screenshots/sitemap.png) | Sitemap зі всіма сенсорами, керуванням і статусами |
-| ![Графік](docs/screenshots/chart.png) | Графік потужності за годину |
-| ![Тривога](docs/screenshots/alarm.png) | Тривога перевантаження мережі |
-| ![Логи правил](docs/screenshots/rules-log.png) | Лог спрацювання правил R1, R2, R3 |
-| ![Відмови брокера](docs/screenshots/broker-denied.png) | Відмови автентифікації та ACL у логах брокера |
+---
 
-## 10. Структура репозиторію
-```
-├── README.md, AI_USAGE.md, docker-compose.yml, .env.example, .gitignore, .gitattributes
-├── mosquitto/config/   mosquitto.conf, acl   (passwd генерується)
-├── certs/generate.sh   (ключі не в git)
-├── scripts/init.sh
-├── openhab/conf/       things, items, rules, sitemaps, services, persistence
-├── simulator/          devices.py, Dockerfile, requirements.txt
-└── docs/screenshots/
-```
+## 5. Безпека секретів у репозиторії
+
+Усі конфіденційні дані виключені з контролю версій через `.gitignore`:
+* Файл `.env` з паролями MQTT-користувачів;
+* Файл хешів паролів `mosquitto/config/passwd` і приватні ключі в `certs/`;
+* Робочий файл `openhab/conf/things/broker.things`;
+* Каталог `openhab/userdata/` (включно з `uuid` та `secret` для прив'язки до `myopenhab.org`).

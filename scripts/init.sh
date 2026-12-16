@@ -19,7 +19,7 @@ set -a; . ./.env; set +a
 ./certs/generate.sh
 
 : > mosquitto/config/passwd
-for u in admin openhab motion_livingroom motion_bedroom temperature humidity lux power light_livingroom light_bedroom heater; do
+for u in admin openhab motion_livingroom motion_bedroom temperature humidity lux power light_livingroom light_bedroom heater phone_tracker; do
   var="MQTT_PASS_$(echo "$u" | tr a-z A-Z)"
   docker run --rm -v "$PWD/mosquitto/config:/work" eclipse-mosquitto:2.0.20 \
     mosquitto_passwd -b /work/passwd "$u" "${!var}"
